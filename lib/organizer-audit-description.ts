@@ -8,6 +8,7 @@ const stateActions: Record<string, string> = {
   updateProjectorSettings: 'Update the projector slideshow',
   regenerateBrackets: 'Regenerate brackets and matchups',
   changeTournamentPhase: 'Change the tournament phase',
+  updateLiveStageScoring: 'Update a tie-break rule for upcoming games',
   resetGames: 'Reset all games and release their courts',
   registerPlayer: 'Add a registration',
   confirmReceiptTransfer: 'Validate a payment screenshot and record the received transfer',

@@ -6,7 +6,7 @@ The initial homepage renders a connection message while the browser waits for it
 
 New automatic ladders give each qualifier a single seed. A bye can advance only after its feeders are resolved. Game Day and the legacy scorecard compare the automatic opening round with final qualified positions. A hold before assignment keeps the game out of the queue while its opening position follows final qualification. A published draw keeps its positions, and changes to settled group results that would change those positions require organizer review. Daily schedule slots fit within the Philippine venue window. Games beyond capacity have no scheduled time.
 
-Assigning or starting a game locks its competitors and its applied scoring rule. Organizer stage overrides apply to future games. Older records acquire the rule effective in their saved state on the next successful write. Reset All Games releases the locks and applies the current scoring settings to the cleared matches.
+Assigning or starting a game locks its competitors and its applied scoring rule. During Live, the organizer can save a tie-break update for one division and stage from Prepare → Setup. A dedicated revision-checked action applies it to games awaiting assignment and preserves scores and locked rules. When a score or assignment saves first, the action reads the latest tournament and checks that the stage rule still matches the editor's baseline before retrying. Older records acquire the rule effective in their saved state on the next successful write. Reset All Games releases the locks and applies the current scoring settings to the cleared matches.
 
 ## Personal umpire workflow
 

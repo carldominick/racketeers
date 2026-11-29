@@ -11,8 +11,9 @@ await build({entryPoints:['lib/tournament.ts'],outfile:path.join(dir,'logic.mjs'
 const logic=await import(pathToFileURL(path.join(dir,'logic.mjs')));
 let saved;
 let rejectNextWrite=false;
+let beforeNextWrite;
 const hash=async pin=>Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(pin))).toString('hex');
-globalThis.__rackTestEnv={DB:{prepare(sql){return {run:async()=>({}),bind(...values){return {first:async()=>saved,run:async()=>{if(sql.startsWith('UPDATE')){if(rejectNextWrite){rejectNextWrite=false;return {meta:{changes:0}};}if(values[4]!==saved.revision)return {meta:{changes:0}};saved={revision:values[0],payload:values[1],updated_at:values[2]};}return {meta:{changes:1}};}};}};}}};
+globalThis.__rackTestEnv={DB:{prepare(sql){return {run:async()=>({}),bind(...values){return {first:async()=>saved,run:async()=>{if(sql.startsWith('UPDATE')){if(beforeNextWrite){const change=beforeNextWrite;beforeNextWrite=undefined;change();}if(rejectNextWrite){rejectNextWrite=false;return {meta:{changes:0}};}if(values[4]!==saved.revision)return {meta:{changes:0}};saved={revision:values[0],payload:values[1],updated_at:values[2]};}return {meta:{changes:1}};}};}};}}};
 const api=await import(pathToFileURL(path.join(dir,'api.mjs')));
 async function reset(){const state=logic.initialTournament();Object.assign(state,{status:'registration',organizerPinHash:await hash('12345678')});saved={revision:1,payload:JSON.stringify(state),updated_at:new Date().toISOString()};return state;}
 const request=(body,headers={},method='POST')=>new Request('https://test/api/state',{method,headers:{'content-type':'application/json',...headers},body:JSON.stringify(body)});
@@ -776,6 +777,43 @@ test('near-cap operations settings remain editable live and alerts persist once 
  assert.equal((await score(28)).status,200);let current=JSON.parse(saved.payload);assert.equal(current.staffNotifications.length,1);assert.equal(current.staffNotifications[0].kind,'near_cap');assert.equal(current.staffNotifications[0].pointsRemaining,3);assert.ok(current.staffNotifications[0].nextMatchLabel.includes('Game 2'));
  assert.equal((await score(29)).status,200);assert.equal(JSON.parse(saved.payload).staffNotifications.length,1);
  const publicState=(await (await api.GET(new Request('https://test/api/state'))).json()).state;assert.equal(publicState.gameDay.nearCapPoints,3);assert.equal(publicState.staffNotifications,undefined);assert.ok(publicState.matches.every(m=>!m.pin));
+});
+
+test('live tie-break edits preserve running scores and games assigned during a concurrent save',async()=>{
+ const original=await gameDayApiFixture();
+ const division=original.divisions[0];
+ const expectedScoring=logic.scoringRule(division.groupMatchFormat);
+ const scoring={mode:'capped_win_by_two',target:25,cap:30};
+ original.matches[0]={...original.matches[0],status:'live',court:1,courtInUse:true,sets:[{a:12,b:9,complete:false}]};
+ saved.payload=JSON.stringify(original);
+ const action={action:'updateLiveStageScoring',divisionId:division.id,stage:'regular',scoring,expectedScoring};
+ assert.equal((await post(action)).status,401);
+ assert.equal((await post({...action,stage:'invalid'},org)).status,400);
+ assert.equal((await post({...action,scoring:{...scoring,cap:24}},org)).status,400);
+ assert.equal(saved.revision,1);
+ beforeNextWrite=()=>{
+  const live=JSON.parse(saved.payload);
+  live.matches[0].sets[0].a=13;
+  Object.assign(live.matches[1],{court:2,dispatchedAt:'2026-11-29T00:00:00Z'});
+  saved={...saved,revision:2,payload:JSON.stringify(live)};
+ };
+ const response=await post(action,org);
+ assert.equal(response.status,200);
+ const {state,revision}=await response.json();
+ assert.equal(revision,3);
+ assert.equal(state.status,'live');
+ assert.deepEqual(state.divisions[0].stageScoring.regular,scoring);
+ assert.equal(state.matches[0].sets[0].a,13);
+ assert.equal(state.matches[1].court,2);
+ assert.equal(state.matches[0].scoring.target,31);
+ assert.equal(state.matches[1].scoring.target,31);
+ assert.deepEqual(state.matches[2].scoring,scoring);
+ assert.equal(logic.hydrateTournament(JSON.parse(saved.payload)).matches[1].scoring.target,31);
+ assert.equal((await post(action,org)).status,200);
+ assert.equal(saved.revision,3);
+ assert.equal((await post({...action,scoring:{...scoring,target:26}},org)).status,409);
+ assert.equal((await post({action:'changeTournamentPhase',phase:'completed',expectedRevision:3},org)).status,200);
+ assert.equal((await post({...action,scoring:{...scoring,target:26},expectedScoring:scoring},org)).status,423);
 });
 
 test('completion alerts are durable, distinguish sets from games, and cannot be forged or removed by an organizer state save',async()=>{

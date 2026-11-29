@@ -4,7 +4,7 @@ import { normalizeProjectorSettings } from "./projector-settings";
 import { accountActor, organizerRequestMatches } from "./organizer-accounts";
 import { organizerPinMatches } from "./organizer-auth";
 import { regenerationIssue, isTournamentPhase, phaseChangeIssue, resetTournamentGames, RESET_GAMES_CONFIRMATION } from "./organizer-safety";
-import { freezeAssignedScoring, gameDaySettings, gameHasStarted, matchupIsLocked, publishedQualificationChanged, regenerateMatches, registrationDeadlineTime, reseedChampionships } from "./tournament";
+import { freezeAssignedScoring, gameDaySettings, gameHasStarted, MATCH_STAGES, matchupIsLocked, publishedQualificationChanged, regenerateMatches, registrationDeadlineTime, reseedChampionships, type TieBreakRule } from "./tournament";
 import { courtPresence, handleUmpire } from "./umpire-service";
 import { staffingIssue, type WorkflowInput } from "./umpire-workflow";
 import { provisionalWorkflow } from "./umpire-types";
@@ -126,6 +126,14 @@ function clean(value: unknown, max = 80) {
   return String(value ?? "").trim().slice(0, max);
 }
 
+function validStageRule(value: unknown): value is TieBreakRule {
+  if (!value || typeof value !== "object") return false;
+  const { mode, target, cap } = value as TieBreakRule;
+  return (mode === "first_to_target" || mode === "capped_win_by_two") &&
+    Number.isInteger(target) && target >= 1 && target <= 99 &&
+    Number.isInteger(cap) && cap >= target && cap <= 199;
+}
+
 function editableRegistration(registration: PlayerRegistration, state?: TournamentState) {
   const { registrationPinHash: _secret, registrationPinRecovery: _recovery, ...safe } = registration;
   void _secret; void _recovery;
@@ -207,7 +215,7 @@ async function GET(request: Request) {
 async function POST(request: Request) {
   const row = await ensureRow();
   const state = hydrateTournament(JSON.parse(row.payload) as TournamentState);
-  const body = (await request.json()) as { action?: string; phase?: unknown; reopenRegistration?: boolean; backupDigest?: string; resetId?: string; reason?: string; forfeitingEntryId?: string; projector?: unknown; court?: number; help?: boolean; divisionId?: string; expectedRevision?: number; confirmation?: string; pin?: string; newPin?: string; matchId?: string; registrationId?: string; registration?: RegistrationForm };
+  const body = (await request.json()) as { action?: string; phase?: unknown; reopenRegistration?: boolean; backupDigest?: string; resetId?: string; reason?: string; forfeitingEntryId?: string; projector?: unknown; court?: number; help?: boolean; divisionId?: string; expectedRevision?: number; confirmation?: string; pin?: string; newPin?: string; matchId?: string; registrationId?: string; registration?: RegistrationForm; stage?: unknown; scoring?: unknown; expectedScoring?: unknown };
   if (body.action === "confirmReceiptTransfer" || body.action === "undoReceiptTransfer") {
     if (!(await requestAuthorized(request, state))) return Response.json({ error: "Organizer write access is required." }, { status: 401 });
     if (tournamentEditingLocked(state.status)) return Response.json({ error: "Payment edits are locked during Live and Completed." }, { status: 423 });
@@ -248,6 +256,39 @@ async function POST(request: Request) {
     if (body.phase === state.status) return Response.json({ state: organizerState(state), revision: row.revision });
     const saved = await saveStateAtRevision({ ...state, status: body.phase }, row.revision);
     return saved ? Response.json({ state: organizerState(saved.state), revision: saved.revision }) : Response.json({ error: "The tournament changed. Review the current phase and try again." }, { status: 409 });
+  }
+  if (body.action === "updateLiveStageScoring") {
+    if (!(await requestAuthorized(request, state))) return Response.json({ error: "Organizer access required." }, { status: 401 });
+    const stage = MATCH_STAGES.find(item => item === body.stage);
+    const { scoring, expectedScoring } = body;
+    if (!stage || !validStageRule(scoring) || !validStageRule(expectedScoring)) {
+      return Response.json({ error: "Choose a stage and enter valid winning and maximum scores." }, { status: 400 });
+    }
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const source = attempt === 0 ? row : await ensureRow();
+      const current = attempt === 0 ? state : hydrateTournament(JSON.parse(source.payload) as TournamentState);
+      if (attempt > 0 && !(await requestAuthorized(request, current))) return Response.json({ error: "Organizer access required." }, { status: 401 });
+      if (current.status !== "live") return Response.json({ error: "This editor is available during Live." }, { status: 423 });
+      const division = current.divisions.find(item => item.id === body.divisionId);
+      if (!division) return Response.json({ error: "Division not found." }, { status: 404 });
+      const format = stage === "regular" ? division.groupMatchFormat : division.championshipMatchFormat;
+      const applied = scoringRule(format, division.stageScoring?.[stage]);
+      const rule = scoringRule(format, scoring);
+      if (comparable(applied) === comparable(rule)) return Response.json({ state: organizerState(current), revision: source.revision });
+      if (comparable(applied) !== comparable(scoringRule(format, expectedScoring))) {
+        return Response.json({ error: "Another organizer changed this rule. Review the current rule before saving again." }, { status: 409 });
+      }
+      const saved = await saveStateAtRevision({
+        ...current,
+        divisions: current.divisions.map(item => item === division ? { ...item, stageScoring: { ...item.stageScoring, [stage]: rule } } : item),
+        matches: current.matches.map(match => match.divisionId === division.id && match.stage === stage && !matchupIsLocked(match)
+          ? { ...match, scoring: rule } : match),
+      }, source.revision);
+      if (saved) return Response.json({ state: organizerState(saved.state), revision: saved.revision });
+      // A concurrent score or assignment does not invalidate the editor's rule.
+      // Retry against the latest games while rechecking the expected stage rule.
+    }
+    return Response.json({ error: "Games are updating quickly. Try saving the rule again." }, { status: 409 });
   }
   if (body.action === "resetGames") {
     if (!(await requestAuthorized(request, state))) return Response.json({ error: "Organizer access required." }, { status: 401 });
