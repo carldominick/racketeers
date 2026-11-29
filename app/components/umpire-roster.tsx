@@ -115,7 +115,7 @@ export function OrganizerUmpireReviews({ state, roster, busy, onAction }: Pick<P
             void onAction({ ...body, matchId: match.id, version: flow.version }).then(() => setNotice("Game updated."), error => setError(error.message));
           }} />}
         </>}
-        {match.umpireHistory?.map((item, index) => <p key={index}>{item.ruling ? `Previous result · ${item.dispute?.reason} · ${item.ruling.actor} ordered a replay · ${item.ruling.reason}` : item.playerIssue?.note}</p>)}
+        {match.umpireHistory?.map((item, index) => <p key={index}>{item.ruling ? `Previous result · ${item.noShow ? item.noShow === "both" ? "Double no-show" : "No-show" : item.dispute?.reason} · ${item.ruling.actor} ordered a replay · ${item.ruling.reason}` : item.playerIssue?.note}</p>)}
       </details>;
     })}
   </section>;

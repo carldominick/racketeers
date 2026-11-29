@@ -10,6 +10,8 @@ The waiting and assignment screens share a court header, duty and connection sta
 
 Use **Report no-show** on the assignment screen before play. Choose either team or both teams and confirm that the court is clear. The present team gets the configured winning score against zero for each set needed to win. A best-of-three match to 21 records two 21–0 sets. A double no-show records 0–0 and awards neither team a win or a loss. It leaves an unfilled winner position in the knockout draw for organizer review. The umpire returns to waiting and the court is available for another game.
 
+To reverse a no-show, open the validated results on **Game Day Desk**, choose **Reopen game**, and enter a reason. The game returns to the queue with its original game number. The umpire’s report and the reason stay in the game history. A dependent game already assigned or started blocks reopening.
+
 Use **Report incorrect players** to block the start. The organizer can resolve the report or record why the match is returning to the queue. **Report score dispute** records an open dispute. **Start dispute review** records the umpire and time. Corrected scores require a new confirmation from both teams. If the umpire cannot resolve the dispute, escalate it to the organizer. The organizer can release the court after confirming it is clear while the result remains unresolved. A ruling can confirm a legal result, void it or queue a replay. Replays keep the original game number and archive the dispute.
 
 To replace the umpire on an active court, choose a connected, on-duty replacement in the roster, enter a reason and select **Hand off current game**. The game stays on that court with its scores and history. The previous session loses scoring rights to it.

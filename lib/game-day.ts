@@ -1,4 +1,4 @@
-import { championshipPrerequisitesMet, displayName, forfeitWinningPoints, gameDaySettings, isAwaitingUmpireCompletion, isMatchUsingCourt, isProvisionalMatch, isSetWon, matchWinner, reseedChampionships, scoringRule, subBracketName, type GameQueueSelection, type Match, type TournamentState } from "./tournament";
+import { championshipPrerequisitesMet, dependentGameIsLocked, displayName, forfeitWinningPoints, gameDaySettings, isAwaitingUmpireCompletion, isMatchUsingCourt, isProvisionalMatch, isSetWon, matchWinner, publishedQualificationChanged, reseedChampionships, scoringRule, subBracketName, type GameQueueSelection, type Match, type TournamentState } from "./tournament";
 
 export function bracketKey(match: Match) { return `${match.divisionId}:${match.subBracket ?? 0}`; }
 function courtBracketKey(match: Match) {
@@ -147,12 +147,12 @@ export function courtRecommendations(state: TournamentState, now = Date.now(), c
 }
 
 export type GameDayAction = "dispatchGame" | "releaseGameCourt" | "holdGame" | "resumeGame" | "forfeitGame" | "clearForfeit";
-export function gameDayAction(state: TournamentState, action: GameDayAction, matchId: string, details: { court?: number; reason?: string; forfeitingEntryId?: string } = {}, now = Date.now()): { state?: TournamentState; error?: string } {
+export function gameDayAction(state: TournamentState, action: GameDayAction, matchId: string, details: { court?: number; reason?: string; forfeitingEntryId?: string; actor?: string } = {}, now = Date.now()): { state?: TournamentState; error?: string } {
   if (action === "dispatchGame") return dispatchGame(state, matchId, details.court ?? 0, now);
   if (state.status === "completed") return { error: "Return the tournament to Live before changing games." };
   const match = state.matches.find(m => m.id === matchId);
   if (!match) return { error: "Game not found." };
-  if (match.validated) return { error: "Unvalidate the result before changing this game." };
+  if (match.validated && action !== "clearForfeit") return { error: "Unvalidate the result before changing this game." };
   let updated: Match;
   const unstarted = match.status === "ready" && !isMatchUsingCourt(match) && !match.sets.some(set => set.a || set.b || set.complete) && !isFinished(match);
   switch (action) {
@@ -174,14 +174,27 @@ export function gameDayAction(state: TournamentState, action: GameDayAction, mat
       const winnerId = details.forfeitingEntryId === match.entryAId ? match.entryBId : match.entryAId;
       updated = { ...match, forfeit: { winnerId, points: forfeitWinningPoints(match), reason: "no_show", recordedAt: new Date(now).toISOString() }, hold: undefined, status: "finished", courtInUse: false, dispatchedAt: undefined, completedAt: new Date(now).toISOString() }; break;
     }
-    case "clearForfeit":
+    case "clearForfeit": {
       if (!match.forfeit) return { error: "This game does not have a forfeiture." };
-      updated = { ...match, forfeit: undefined, status: match.sets.some(set => set.a || set.b || set.complete) ? "live" : "ready", court: null, courtInUse: false, dispatchedAt: undefined, completedAt: undefined }; break;
+      const flow = match.umpireWorkflow;
+      if (flow && (flow.phase !== "completed" || !flow.noShow)) return { error: "Use the umpire workflow controls for this game." };
+      const reason = details.reason?.trim().slice(0, 160);
+      if ((match.validated || flow) && !reason) return { error: "Enter a reason for reopening this result." };
+      if (match.validated && dependentGameIsLocked(state, match)) return { error: "A game that depends on this result has already been assigned or started." };
+      updated = { ...match, forfeit: undefined, validated: false, status: match.sets.some(set => set.a || set.b || set.complete) ? "live" : "ready", court: null, courtInUse: false, dispatchedAt: undefined, completedAt: undefined, umpireWorkflow: undefined };
+      if (flow) {
+        const at = new Date(now).toISOString();
+        updated.umpireHistory = [...(match.umpireHistory ?? []), { ...flow, ruling: { at, actor: details.actor ?? "Organizer", reason: reason!, outcome: "replay" } }];
+      }
+      break;
+    }
   }
   const courtHelp = { ...state.courtHelp };
   if (match.court && courtHelp[match.court]?.matchId === match.id) delete courtHelp[match.court];
   const next = { ...state, courtHelp, matches: state.matches.map(m => m.id === match.id ? updated : m) };
-  return { state: action === "resumeGame" ? reseedChampionships(next) : next };
+  const reopensResult = action === "clearForfeit" && match.validated;
+  if (reopensResult && publishedQualificationChanged(state, next)) return { error: "A championship has already been assigned. Review qualification before changing its group results." };
+  return { state: action === "resumeGame" || reopensResult ? reseedChampionships(next) : next };
 }
 
 /** Atomic endpoint calls this against the latest revision, never a stale UI recommendation. */

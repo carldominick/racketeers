@@ -554,6 +554,24 @@ function ladderRounds(matches: Match[]) {
   return rounds.map(round => bracket.filter(match => match.round === round));
 }
 
+export function dependentGameIsLocked(state: TournamentState, match: Match) {
+  const division = state.divisions.find(item => item.id === match.divisionId);
+  if (!division || division.manualChampionshipMatchups || match.stage === "regular") return false;
+  const championship = state.matches.filter(item => item.divisionId === division.id && item.stage !== "regular");
+  if (match.stage === "semifinal" && championship.some(item => item.stage === "bronze" && matchupIsLocked(item))) return true;
+  if (division.championshipFormat !== "ladderized") {
+    return match.stage === "semifinal" && championship.some(item => item.stage === "gold" && matchupIsLocked(item));
+  }
+  const rounds = ladderRounds(championship);
+  const round = rounds.findIndex(games => games.some(item => item.id === match.id));
+  if (round < 0) return false;
+  const index = rounds[round].findIndex(item => item.id === match.id);
+  return rounds.slice(round + 1).some((games, offset) => {
+    const dependent = games[Math.floor(index / 2 ** (offset + 1))];
+    return dependent && matchupIsLocked(dependent);
+  });
+}
+
 // An undefined outcome is unresolved. Null is a resolved feeder with no entrant.
 function ladderOutcome(rounds: Match[][], round: number, index: number): string | null | undefined {
   const match = rounds[round]?.[index];
