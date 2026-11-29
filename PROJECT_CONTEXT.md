@@ -220,6 +220,10 @@ Standings include validated regular matches only. Played/wins/losses and summed 
 
 ## Game Day Desk, courts and schedule
 
+The Live championship matchup selector lists qualified entries by group and rank. Organizers can save several unassigned opening matchups in a single revision-checked request after the division’s group stage is settled. Individual selections survive automatic reseeding, and dependent rounds keep using validated results. A played or assigned game and any locked dependent game prevent editing. Duplicate and stale qualifiers are rejected. The all-games reset clears these standings-based overrides with the group results.
+
+The manual progression form can append an unscheduled championship game or set the sources for an unassigned slot. The saved sources refer to group qualifiers or validated earlier game outcomes, with semifinal losers available for bronze. Added games preserve the automatic bracket’s positions, and their results are available as sources for later manual matchups. Only one official gold and bronze game per division is supported. Existing court eligibility, assignment, and revision checks apply. Assigned dependents prevent changes to their qualifying results.
+
 During Live, the single round robin conversion derives each pool from its existing group matches. It requires a current recovery backup and appends missing pairings without rewriting any existing match records. New group games inherit the division's scoring rules and start unscheduled. Divisions with repeat pairings, incomplete pool assignments, or a locked dependent championship block the conversion.
 
 On desktop, Assign next game and Review result scroll together in one sidebar. The assignment card links to the result review and shows how many results are pending.

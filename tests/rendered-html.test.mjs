@@ -31,6 +31,75 @@ const runtimeOptions = {
 const runtime = new Miniflare(runtimeOptions);
 test.after(()=>runtime.dispose());
 
+test('the built Worker saves organizer-selected opening matchups at the reviewed revision', async () => {
+  const disposable = new Miniflare(runtimeOptions);
+  const url = 'https://racketeers.example/api/state';
+  const auth = { 'x-organizer-pin': '12345678' };
+  const post = (body, headers = auth) => disposable.dispatchFetch(url, {
+    method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(body),
+  });
+  try {
+    const initial = await (await disposable.dispatchFetch(url, { headers: auth })).json();
+    const db = await disposable.getD1Database('DB');
+    const raw = JSON.parse((await db.prepare('SELECT payload FROM tournament_state WHERE id = ?').bind('racketeers').first()).payload);
+    const entries = ['a','b','c','d'].map(id => ({ id, name:id, players:[id] }));
+    const division = { ...raw.divisions[0], entries, subBracketCount:1, registrationManaged:false };
+    const base = { divisionId:division.id, round:1, label:'Fixture', subBracket:0, format:'single_31', court:null, scheduledAt:null };
+    const matches = [
+      { ...base, id:'group1', stage:'regular', entryAId:'a', entryBId:'b', sets:[{a:31,b:22,complete:true}], status:'finished', validated:true, pin:'2311' },
+      { ...base, id:'group2', stage:'regular', entryAId:'c', entryBId:'d', sets:[{a:31,b:24,complete:true}], status:'finished', validated:true, pin:'2312' },
+      { ...base, id:'gold', stage:'gold', entryAId:'a', entryBId:'c', sets:[{a:0,b:0,complete:false}], status:'ready', validated:false, pin:'2313' },
+      { ...base, id:'bronze', stage:'bronze', entryAId:'b', entryBId:'d', sets:[{a:0,b:0,complete:false}], status:'ready', validated:false, pin:'2314' },
+    ];
+    await db.prepare('UPDATE tournament_state SET payload = ? WHERE id = ?')
+      .bind(JSON.stringify({ ...raw, status:'live', divisions:[division], matches }), 'racketeers').run();
+    const action = { action:'setGroupQualifierPairings', divisionId:division.id, expectedRevision:initial.revision, pairings:[
+      {matchId:'gold',entryAId:'a',entryBId:'d'}, {matchId:'bronze',entryAId:'b',entryBId:'c'},
+    ] };
+    assert.equal((await post(action, {})).status,401);
+    assert.equal((await post({...action,expectedRevision:0})).status,409);
+    assert.equal((await post({...action,pairings:action.pairings.slice(0,1)})).status,409);
+    const response=await post(action);
+    assert.equal(response.status,200);
+    const saved=await response.json();
+    assert.equal(saved.revision,initial.revision+1);
+    assert.equal(saved.state.matches[3].entryBId,'c');
+    assert.equal(saved.state.matches[3].manualGroupQualifiers,true);
+    const final = JSON.parse((await db.prepare('SELECT payload FROM tournament_state WHERE id = ?').bind('racketeers').first()).payload);
+    assert.deepEqual(final.matches.slice(0,2),matches.slice(0,2));
+    assert.equal(final.matches[2].pin,matches[2].pin);
+    assert.equal((await post(action)).status,409);
+
+    const newId=crypto.randomUUID();
+    const create={action:'saveProgressionGame',divisionId:division.id,expectedRevision:saved.revision,
+      stage:'semifinal',newId,sideA:'group:a',sideB:'group:c'};
+    assert.equal((await post(create,{})).status,401);
+    assert.equal((await post({...create,expectedRevision:initial.revision})).status,409);
+    assert.equal((await post({...create,stage:'gold'})).status,409);
+    const created=await post(create);
+    assert.equal(created.status,200);
+    const latest=await created.json();
+    const prepared=latest.state.matches.at(-1);
+    assert.equal(prepared.id,newId);
+    assert.equal(prepared.stage,'semifinal');
+    assert.equal(prepared.manualProgression.added,true);
+    assert.equal(prepared.scheduledAt,null);
+    assert.equal(prepared.court,null);
+    assert.deepEqual(latest.state.matches.slice(0,4),saved.state.matches);
+    const assigned=await post({action:'dispatchGame',matchId:newId,court:1,expectedRevision:latest.revision});
+    assert.equal(assigned.status,200);
+    const dispatched=await assigned.json();
+    assert.ok(dispatched.state.matches.at(-1).dispatchedAt);
+    const altered={...dispatched.state,matches:dispatched.state.matches.map(game=>game.id==='group1'?{...game,validated:false}:game)};
+    const blocked=await disposable.dispatchFetch(url,{method:'PUT',headers:{...auth,'content-type':'application/json'},
+      body:JSON.stringify({state:altered,expectedRevision:dispatched.revision})});
+    assert.equal(blocked.status,409);
+    assert.match((await blocked.json()).error,/qualifying results/);
+  } finally {
+    await disposable.dispose();
+  }
+});
+
 test('live round robin requires a current private backup and appends only missing games', async () => {
   const disposable = new Miniflare(runtimeOptions);
   const url = 'https://racketeers.example/api/state';

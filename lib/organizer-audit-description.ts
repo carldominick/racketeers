@@ -10,6 +10,8 @@ const stateActions: Record<string, string> = {
   changeTournamentPhase: 'Change the tournament phase',
   updateLiveStageScoring: 'Update a tie-break rule for upcoming games',
   convertLiveRoundRobin: 'Add missing group games for single round robin',
+  setGroupQualifierPairings: 'Choose championship matchups from group qualifiers',
+  saveProgressionGame: 'Create or update a manual progression game',
   resetGames: 'Reset all games and release their courts',
   registerPlayer: 'Add a registration',
   confirmReceiptTransfer: 'Validate a payment screenshot and record the received transfer',

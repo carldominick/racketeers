@@ -8,6 +8,8 @@ export type BracketFormat = "round_robin" | "single_elimination" | "double_round
 export type ChampionshipFormat = "semifinals_final" | "direct_medals" | "ladderized";
 export type MatchFormat = "single_31" | "single_21" | "best_of_3_21";
 export type MatchStage = "regular" | "round_64" | "round_32" | "round_16" | "quarterfinal" | "semifinal" | "gold" | "bronze";
+export type ChampionshipStage = Exclude<MatchStage, "regular">;
+type ProgressionSource = { matchId: string; outcome: "winner" | "loser" };
 export type TieBreakRule = { mode: "first_to_target" | "win_by_two" | "capped_win_by_two"; target: number; cap: number };
 export const MATCH_STAGES: MatchStage[] = ["regular", "round_64", "round_32", "round_16", "quarterfinal", "semifinal", "gold", "bronze"];
 export type MatchStatus = "ready" | "live" | "finished";
@@ -125,6 +127,9 @@ export type Match = {
   scoring?: TieBreakRule;
   /** The applied rule was captured when this match was assigned or started. */
   scoringFrozen?: true;
+  /** The organizer chose these opening-round entrants from the group standings. */
+  manualGroupQualifiers?: true;
+  manualProgression?: { added?: true; sourceA?: ProgressionSource; sourceB?: ProgressionSource };
   subBracket?: number;
   dispatchedAt?: string;
   completedAt?: string;
@@ -623,8 +628,10 @@ function ladderRounds(matches: Match[]) {
 
 export function dependentGameIsLocked(state: TournamentState, match: Match) {
   const division = state.divisions.find(item => item.id === match.divisionId);
-  if (!division || division.manualChampionshipMatchups || match.stage === "regular") return false;
-  const championship = state.matches.filter(item => item.divisionId === division.id && item.stage !== "regular");
+  if (!division || match.stage === "regular") return false;
+  if (state.matches.some(item => matchupIsLocked(item) && (item.manualProgression?.sourceA?.matchId === match.id || item.manualProgression?.sourceB?.matchId === match.id))) return true;
+  if (match.manualProgression?.added || division.manualChampionshipMatchups) return false;
+  const championship = automaticChampionshipGames(state, division);
   if (match.stage === "semifinal" && championship.some(item => item.stage === "bronze" && matchupIsLocked(item))) return true;
   if (division.championshipFormat !== "ladderized") {
     return match.stage === "semifinal" && championship.some(item => item.stage === "gold" && matchupIsLocked(item));
@@ -661,27 +668,171 @@ function bracketSeedOrder(size: number) {
   return seeds;
 }
 
-function automaticOpeningGames(division: Division, championship: Match[]) {
+function openingGames(division: Division, championship: Match[]) {
   if (division.championshipFormat === "ladderized") return ladderRounds(championship)[0] ?? [];
   if (division.championshipFormat === "direct_medals") return championship.filter(game => game.stage === "gold" || game.stage === "bronze").sort((a, b) => Number(a.stage === "bronze") - Number(b.stage === "bronze"));
   return championship.filter(game => game.stage === "semifinal");
+}
+
+function automaticChampionshipGames(state: Pick<TournamentState, "matches">, division: Division) {
+  return state.matches.filter(game => game.divisionId === division.id && game.stage !== "regular" && !game.manualProgression?.added);
+}
+
+export function groupQualifierGames(state: Pick<TournamentState, "matches">, division: Division) {
+  return openingGames(division, automaticChampionshipGames(state, division));
+}
+
+export function groupQualifierGameIsLocked(state: TournamentState, game: Match) {
+  return Boolean(game.hold || matchupIsLocked(game) || dependentGameIsLocked(state, game));
+}
+
+export function groupQualifierChoices(state: TournamentState, division: Division) {
+  const poolCount = Math.max(1, division.subBracketCount);
+  const slots = Math.max(groupQualifierGames(state, division).length * 2, division.championshipFormat === "ladderized" ? division.knockoutSize : 4);
+  const places = poolCount === 1 ? slots : Math.max(1, division.qualifiersPerSubBracket);
+  return Array.from({ length: poolCount }, (_, pool) =>
+    standingsFor(state, division.id, pool).slice(0, places).map((row, index) => ({
+      entryId: row.entryId, name: row.name, pool, place: index + 1,
+    })),
+  ).flat();
+}
+
+function progressionRound(stage: MatchStage) {
+  return MATCH_STAGES.indexOf(stage === "bronze" ? "gold" : stage);
+}
+
+function progressionOutcome(game: Match, outcome: ProgressionSource["outcome"]) {
+  const winner = game.validated ? matchWinner(game) : null;
+  return !winner || outcome === "winner" ? winner : winner === game.entryAId ? game.entryBId : game.entryAId;
+}
+
+type ProgressionChoice = { key: string; entryId: string; label: string; source?: ProgressionSource };
+
+export function progressionChoices(state: TournamentState, division: Division, stage: ChampionshipStage): ProgressionChoice[] {
+  if (!groupGamesSettled(state.matches, division)) return [];
+  const choices: ProgressionChoice[] = groupQualifierChoices(state, division).map(choice => ({
+    key: `group:${choice.entryId}`, entryId: choice.entryId, label: `${subBracketName(choice.pool)} · #${choice.place} · ${choice.name}`,
+  }));
+  state.matches.forEach((game, index) => {
+    if (game.divisionId !== division.id || game.stage === "regular" || progressionRound(game.stage) >= progressionRound(stage)) return;
+    const outcomes = stage === "bronze" && game.stage === "semifinal" ? ["winner", "loser"] as const : ["winner"] as const;
+    for (const outcome of outcomes) {
+      const entryId = progressionOutcome(game, outcome);
+      if (!entryId) continue;
+      const entry = division.entries.find(item => item.id === entryId);
+      if (entry) choices.push({ key: `${outcome}:${game.id}:${entryId}`, entryId, label: `${outcome === "winner" ? "Winner" : "Loser"} of Game ${index + 1} · ${displayName(entry)}`, source: { matchId: game.id, outcome } });
+    }
+  });
+  return choices;
+}
+
+function progressionSourcesMatch(state: TournamentState, division: Division, game: Match) {
+  if (!groupGamesSettled(state.matches, division) || !game.manualProgression) return false;
+  const qualifiers = new Set(groupQualifierChoices(state, division).map(choice => choice.entryId));
+  const sourceMatches = (entryId: string | null, source?: ProgressionSource) => {
+    if (!entryId) return false;
+    if (!source) return qualifiers.has(entryId);
+    const previous = state.matches.find(item => item.id === source.matchId);
+    return previous?.divisionId === division.id && previous.stage !== "regular" && progressionRound(previous.stage) < progressionRound(game.stage) &&
+      progressionOutcome(previous, source.outcome) === entryId;
+  };
+  return sourceMatches(game.entryAId, game.manualProgression.sourceA) && sourceMatches(game.entryBId, game.manualProgression.sourceB);
+}
+
+export type ProgressionGameInput = { stage: ChampionshipStage; slotId?: string; newId: string; sideA: string; sideB: string };
+
+export function createProgressionGame(state: TournamentState, division: Division, input: ProgressionGameInput): { match: Match } | { error: string } {
+  const { stage, slotId, newId, sideA, sideB } = input;
+  if (!groupGamesSettled(state.matches, division)) return { error: "Validate all group-stage games in this division first." };
+  const stageGames = state.matches.filter(game => game.divisionId === division.id && game.stage === stage);
+  const medal = stage === "gold" || stage === "bronze";
+  const slot = slotId ? stageGames.find(game => game.id === slotId) : undefined;
+  if (slotId && !slot) return { error: "Choose an existing game in this division and stage." };
+  if (medal && stageGames.length > (slot ? 1 : 0)) return { error: "Use the existing game for this stage. Only one official game per medal stage is allowed." };
+  if (slot && groupQualifierGameIsLocked(state, slot)) return { error: "This game or a dependent game is locked." };
+  const options = progressionChoices(state, division, stage);
+  const a = options.find(choice => choice.key === sideA), b = options.find(choice => choice.key === sideB);
+  if (!a || !b || a.entryId === b.entryId) return { error: "Choose two different entries from the current qualifiers or verified earlier results." };
+  if (stageGames.some(game => game !== slot && [game.entryAId, game.entryBId].includes(a.entryId) && [game.entryAId, game.entryBId].includes(b.entryId))) {
+    return { error: "This matchup already exists at this stage. Choose that game slot." };
+  }
+  if (stageGames.some(game => game !== slot && (game.manualProgression || matchupIsLocked(game)) &&
+    [game.entryAId, game.entryBId].some(entry => entry === a.entryId || entry === b.entryId))) {
+    return { error: "One of these entries already has a manual, assigned, or completed game at this stage." };
+  }
+  if (!slot && state.matches.some(game => game.id === newId)) return { error: "This game reference already exists. Review the queue before trying again." };
+  const base = slot ?? blankMatch(division.id, stage, progressionRound(stage), stageLabel(stage), a.entryId, b.entryId, division.championshipMatchFormat);
+  const match: Match = {
+    ...base, id: slot?.id ?? newId, entryAId: a.entryId, entryBId: b.entryId, manualGroupQualifiers: undefined,
+    manualProgression: { added: slot ? slot.manualProgression?.added : true, sourceA: a.source, sourceB: b.source },
+  };
+  if (!slot) {
+    match.scoring = scoringRule(match.format, division.stageScoring?.[stage]);
+    if (state.managedUmpires) match.pin = "";
+    else if (state.matches.some(game => game.pin === match.pin)) {
+      const candidate = regenerateMatchPin({ ...state, matches: [...state.matches, match] }, match.id).matches.at(-1)!;
+      if (candidate === match) return { error: "Could not allocate a match PIN. Try again." };
+      match.pin = candidate.pin;
+    }
+  }
+  return { match };
+}
+
+function groupQualifierIssue(state: TournamentState, division: Division, games: Match[]) {
+  const manual = games.filter(game => game.manualGroupQualifiers);
+  if (!manual.length) return null;
+  if (!groupGamesSettled(state.matches, division)) return "Validate all group-stage games in this division first.";
+  const eligible = new Set(groupQualifierChoices(state, division).map(choice => choice.entryId));
+  if (manual.some(({ entryAId, entryBId }) => !entryAId || !entryBId || !eligible.has(entryAId) || !eligible.has(entryBId))) {
+    return "Choose two current group qualifiers for each edited game.";
+  }
+  const selected = games.flatMap(game => [game.entryAId, game.entryBId]).filter(Boolean);
+  return new Set(selected).size === selected.length ? null : "A qualifier can appear in only one opening game. Review the matchups together.";
+}
+
+export type GroupQualifierPairing = { matchId: string; entryAId: string; entryBId: string };
+
+export function setGroupQualifierPairings(state: TournamentState, division: Division, pairings: GroupQualifierPairing[]) {
+  const games = groupQualifierGames(state, division);
+  const edits = new Map(pairings.map(pairing => [pairing.matchId, pairing]));
+  if (!edits.size || edits.size !== pairings.length) return { error: "Choose the opening games to update once each." };
+  for (const id of edits.keys()) {
+    const game = games.find(item => item.id === id);
+    if (!game || game.manualProgression || groupQualifierGameIsLocked(state, game)) {
+      return { error: "Choose an unassigned opening game with no assigned or started dependent game." };
+    }
+  }
+  const next = { ...state, matches: state.matches.map(game => {
+    const edit = edits.get(game.id);
+    return edit ? { ...game, manualGroupQualifiers: true as const, entryAId: edit.entryAId, entryBId: edit.entryBId } : game;
+  }) };
+  const error = groupQualifierIssue(next, division, groupQualifierGames(next, division));
+  return error ? { error } : { state: next };
 }
 
 function openingPositions(state: TournamentState, division: Division, games: Match[]) {
   const rank = [...new Set(championshipRanking(state, division))];
   const order = division.championshipFormat === "ladderized" ? bracketSeedOrder(games.length * 2) :
     division.championshipFormat === "direct_medals" ? games.flatMap(game => game.stage === "gold" ? [1, 2] : [3, 4]) : [1, 4, 2, 3];
-  return games.map((game, index) => ({ game, a: rank[order[index * 2] - 1] ?? null, b: rank[order[index * 2 + 1] - 1] ?? null }));
+  return games.map((game, index) => ({
+    game,
+    a: game.manualGroupQualifiers || game.manualProgression ? game.entryAId : rank[order[index * 2] - 1] ?? null,
+    b: game.manualGroupQualifiers || game.manualProgression ? game.entryBId : rank[order[index * 2 + 1] - 1] ?? null,
+  }));
 }
 
 export function publishedQualificationChanged(before: TournamentState, after: TournamentState) {
   return before.divisions.some(division => {
-    if (division.manualChampionshipMatchups || !groupGamesSettled(before.matches, division)) return false;
-    const championship = before.matches.filter(game => game.divisionId === division.id && game.stage !== "regular");
-    if (!championship.some(matchupIsLocked)) return false;
     const next = after.divisions.find(item => item.id === division.id);
-    if (!next || next.manualChampionshipMatchups) return false;
-    const games = automaticOpeningGames(division, championship);
+    if (!next) return false;
+    if (before.matches.some(game => game.divisionId === division.id && game.manualProgression && matchupIsLocked(game) &&
+      progressionSourcesMatch(before, division, game) && !progressionSourcesMatch(after, next, game))) return true;
+    if (!groupGamesSettled(before.matches, division)) return false;
+    const championship = automaticChampionshipGames(before, division);
+    if (!championship.some(matchupIsLocked)) return false;
+    const games = openingGames(division, championship);
+    if (groupQualifierIssue(after, next, games) && !groupQualifierIssue(before, division, games)) return true;
+    if (division.manualChampionshipMatchups || next.manualChampionshipMatchups) return false;
     const original = openingPositions(before, division, games);
     const revised = openingPositions(after, next, games);
     return !groupGamesSettled(after.matches, next) || original.some(({ a, b }, index) => a !== revised[index].a || b !== revised[index].b);
@@ -689,12 +840,24 @@ export function publishedQualificationChanged(before: TournamentState, after: To
 }
 
 export function championshipPrerequisitesMet(state: TournamentState, match: Match, division: Division) {
-  if (division.manualChampionshipMatchups || match.stage === "regular") return true;
+  if (match.stage === "regular") return true;
+  if (state.matches.some(game => game.id !== match.id && game.divisionId === division.id && game.stage === match.stage &&
+    (match.manualProgression || game.manualProgression) && matchupIsLocked(game) &&
+    [match.entryAId, match.entryBId].some(entry => entry && [game.entryAId, game.entryBId].includes(entry)))) return false;
+  if (match.stage === "gold" || match.stage === "bronze") {
+    const other = state.matches.find(game => game.divisionId === division.id && game.stage === (match.stage === "gold" ? "bronze" : "gold"));
+    if ((match.manualProgression || other?.manualProgression) && other &&
+      [match.entryAId, match.entryBId].some(entry => entry && [other.entryAId, other.entryBId].includes(entry))) return false;
+  }
+  if (match.manualProgression) return progressionSourcesMatch(state, division, match);
+  const opening = groupQualifierGames(state, division);
+  if (groupQualifierIssue(state, division, opening)) return false;
+  if (division.manualChampionshipMatchups) return true;
   if (!groupGamesSettled(state.matches, division)) return false;
-  const championship = state.matches.filter(game => game.divisionId === division.id && game.stage !== "regular");
+  const championship = automaticChampionshipGames(state, division);
   if (state.matches.some(game => game.divisionId === division.id && game.stage === "regular")) {
-    const opening = openingPositions(state, division, automaticOpeningGames(division, championship));
-    if (opening.some(({ game, a, b }) => game.entryAId !== a || game.entryBId !== b)) return false;
+    const positions = openingPositions(state, division, opening);
+    if (positions.some(({ game, a, b }) => game.entryAId !== a || game.entryBId !== b)) return false;
   }
   if (division.championshipFormat !== "ladderized") {
     return championship.every(game => game.round >= match.round || game.validated);
@@ -753,9 +916,9 @@ export function reseedChampionships(state: TournamentState): TournamentState {
   for (const division of state.divisions) {
     if (division.manualChampionshipMatchups) continue;
     const working = { ...state, matches };
-    const pool = matches.filter((match) => match.divisionId === division.id && match.stage !== "regular");
-    const untouched = (match?: Match) => match && !matchupIsLocked(match) && !match.hold;
-    const opening = automaticOpeningGames(division, pool);
+    const pool = automaticChampionshipGames(working, division);
+    const untouched = (match?: Match) => match && !matchupIsLocked(match) && !match.hold && !match.manualProgression;
+    const opening = openingGames(division, pool);
     if (!pool.some(matchupIsLocked)) {
       for (const { game, a, b } of openingPositions(working, division, opening)) {
         game.entryAId = a;

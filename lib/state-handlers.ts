@@ -5,7 +5,7 @@ import { accountActor, organizerRequestMatches } from "./organizer-accounts";
 import { organizerPinMatches } from "./organizer-auth";
 import { regenerationIssue, isTournamentPhase, phaseChangeIssue, resetTournamentGames, RESET_GAMES_CONFIRMATION } from "./organizer-safety";
 import { freezeAssignedScoring, gameDaySettings, gameHasStarted, MATCH_STAGES, matchupIsLocked, publishedQualificationChanged, regenerateMatches, registrationDeadlineTime, reseedChampionships, type TieBreakRule } from "./tournament";
-import { createLiveRoundRobinGames, liveRoundRobinPlan, ROUND_ROBIN_CONFIRMATION } from "./tournament";
+import { createLiveRoundRobinGames, createProgressionGame, liveRoundRobinPlan, ROUND_ROBIN_CONFIRMATION, setGroupQualifierPairings, type GroupQualifierPairing } from "./tournament";
 import { courtPresence, handleUmpire } from "./umpire-service";
 import { staffingIssue, type WorkflowInput } from "./umpire-workflow";
 import { provisionalWorkflow } from "./umpire-types";
@@ -291,6 +291,50 @@ async function POST(request: Request) {
       // Retry against the latest games while rechecking the expected stage rule.
     }
     return Response.json({ error: "Games are updating quickly. Try saving the rule again." }, { status: 409 });
+  }
+  if (body.action === "saveProgressionGame") {
+    if (!(await requestAuthorized(request, state))) return Response.json({ error: "Organizer access required." }, { status: 401 });
+    if (state.status !== "live") return Response.json({ error: "This control is available during Live." }, { status: 423 });
+    if (body.expectedRevision !== row.revision) return Response.json({ error: "The tournament changed. Review the current sources and try again." }, { status: 409 });
+    const division = state.divisions.find(item => item.id === body.divisionId);
+    const stage = MATCH_STAGES.find(item => item === body.stage);
+    const { slotId, newId, sideA, sideB } = body as typeof body & { slotId?: unknown; newId?: unknown; sideA?: unknown; sideB?: unknown };
+    if (!division || !stage || stage === "regular" || slotId !== undefined && typeof slotId !== "string" ||
+      typeof newId !== "string" || !/^[a-f0-9-]{36}$/.test(newId) || typeof sideA !== "string" || typeof sideB !== "string") {
+      return Response.json({ error: "Choose a division, championship stage and two entries." }, { status: 400 });
+    }
+    const result = createProgressionGame(state, division, { stage, slotId, newId, sideA, sideB });
+    if ("error" in result) return Response.json({ error: result.error }, { status: 409 });
+    const { match } = result;
+    const matches = slotId ? rawState.matches.map(game => game.id === slotId ? {
+      ...game, entryAId: match.entryAId, entryBId: match.entryBId, manualGroupQualifiers: undefined, manualProgression: match.manualProgression,
+    } : game) : [...rawState.matches, match];
+    const saved = await saveStateAtRevision({ ...rawState, matches }, row.revision, true);
+    return saved ? Response.json({ state: organizerState(hydrateTournament(saved.state)), revision: saved.revision }) :
+      Response.json({ error: "The tournament changed. Review the current sources and try again." }, { status: 409 });
+  }
+  if (body.action === "setGroupQualifierPairings") {
+    if (!(await requestAuthorized(request, state))) return Response.json({ error: "Organizer access required." }, { status: 401 });
+    if (state.status !== "live") return Response.json({ error: "This control is available during Live." }, { status: 423 });
+    if (body.expectedRevision !== row.revision) return Response.json({ error: "The tournament changed. Review the current standings and matchups before saving again." }, { status: 409 });
+    const division = state.divisions.find(item => item.id === body.divisionId);
+    const { pairings } = body as typeof body & { pairings?: unknown };
+    if (!division || !Array.isArray(pairings) || pairings.some((item: Partial<GroupQualifierPairing> | null) =>
+      !item || typeof item.matchId !== "string" || typeof item.entryAId !== "string" || typeof item.entryBId !== "string")) {
+      return Response.json({ error: "Choose a division, opening games and two qualifiers for each game." }, { status: 400 });
+    }
+    const result = setGroupQualifierPairings(state, division, pairings);
+    if (result.error || !result.state) return Response.json({ error: result.error }, { status: 409 });
+    const edits = new Map((pairings as GroupQualifierPairing[]).map(pairing => [pairing.matchId, pairing]));
+    const saved = await saveStateAtRevision({
+      ...rawState,
+      matches: rawState.matches.map(game => {
+        const edit = edits.get(game.id);
+        return edit ? { ...game, manualGroupQualifiers: true as const, entryAId: edit.entryAId, entryBId: edit.entryBId } : game;
+      }),
+    }, row.revision, true);
+    return saved ? Response.json({ state: organizerState(hydrateTournament(saved.state)), revision: saved.revision }) :
+      Response.json({ error: "The tournament changed. Review the current standings and matchups before saving again." }, { status: 409 });
   }
   if (body.action === "convertLiveRoundRobin") {
     if (!(await requestAuthorized(request, state))) return Response.json({ error: "Organizer access required." }, { status: 401 });
@@ -603,7 +647,7 @@ async function PUT(request: Request) {
   if (proposed.managedUmpires !== current.managedUmpires || body.state.umpireDirectory !== undefined) return Response.json({ error: "Use the umpire roster to change access settings." }, { status: 409 });
   if (current.managedUmpires && proposed.courts < (current.umpireDirectory?.members.reduce((max, member) => Math.max(max, member.court ?? 0), 0) ?? 0)) return Response.json({ error: "Remove umpire assignments before reducing the court count." }, { status: 409 });
   const removedGames = current.matches.filter(match => !proposed.matches.some(next => next.id === match.id));
-  if (removedGames.some(match => matchupIsLocked(match) || match.umpireHistory?.length) || removedGames.length > 0 && proposed.matches.some(match => !currentMatches.has(match.id))) return Response.json({ error: "Use the reviewed bracket regeneration workflow. Started games cannot be replaced.", state: organizerState(current), revision: row.revision }, { status: 409 });
+  if (removedGames.some(match => matchupIsLocked(match) || match.umpireHistory?.length || match.manualProgression) || removedGames.length > 0 && proposed.matches.some(match => !currentMatches.has(match.id))) return Response.json({ error: "Use the reviewed bracket regeneration workflow. Started games cannot be replaced.", state: organizerState(current), revision: row.revision }, { status: 409 });
   const tracked = trackedPaymentIds(current);
   proposed.paymentTransfers = current.paymentTransfers;
   proposed.registrations = proposed.registrations.map(r => { const previous = current.registrations.find(p => p.id === r.id); return { ...r, paid: previous && tracked.has(r.id) ? previous.paid : r.paid, registrationPinHash: previous?.registrationPinHash, registrationPinRecovery: previous?.registrationPinRecovery, paymentGroupId: previous?.paymentGroupId }; });
@@ -613,7 +657,7 @@ async function PUT(request: Request) {
     const setupChanged = comparable(setupConfiguration(proposed)) !== comparable(setupConfiguration(current));
     if (registrationsChanged || setupChanged) return Response.json({ error: "Setup and registration are read-only. Change the phase to Setup or Registration and save it before editing." }, { status: 423 });
   }
-  if (publishedQualificationChanged(current, proposed)) return Response.json({ error: "A championship has already been assigned. Review qualification before changing its group results.", state: organizerState(current), revision: row.revision }, { status: 409 });
+  if (publishedQualificationChanged(current, proposed)) return Response.json({ error: "A championship has already been assigned. Review its qualifying results before making this change.", state: organizerState(current), revision: row.revision }, { status: 409 });
   const reconciled = reseedChampionships(proposed);
   const reconciledMatches = new Map(reconciled.matches.map(match => [match.id, match]));
   for (const match of proposed.matches) {
@@ -631,6 +675,13 @@ async function PUT(request: Request) {
     const calculated = reconciledMatches.get(match.id);
     const expected = before?.hold && !matchupIsLocked(before) ? calculated : before;
     const changedSides = match.entryAId !== before?.entryAId || match.entryBId !== before?.entryBId;
+    if (comparable(match.manualProgression) !== comparable(before?.manualProgression) || before?.manualProgression &&
+      (changedSides || match.divisionId !== before.divisionId || match.stage !== before.stage || match.round !== before.round)) {
+      return Response.json({ error: "Use Game Day Desk to update a manual progression game." }, { status: 409 });
+    }
+    if (match.manualGroupQualifiers !== before?.manualGroupQualifiers || before?.manualGroupQualifiers && changedSides) {
+      return Response.json({ error: "Use the Game Day Desk championship matchup selector to change group qualifiers." }, { status: 409 });
+    }
     if (before && (before.hold || before.forfeit) && (comparable(match.sets) !== comparable(before.sets) || changedSides && (match.entryAId !== expected?.entryAId || match.entryBId !== expected?.entryBId) || Boolean(match.courtInUse) || Boolean(match.dispatchedAt) || (before.hold && match.status !== "ready"))) return Response.json({ error: "Held and forfeited games are locked for scoring. Return the game to the queue or clear the forfeiture first.", conflictMatchId: match.id, state: organizerState(current), revision: row.revision }, { status: 409 });
     if (match.court && isMatchUsingCourt(match) && (!before || !isMatchUsingCourt(before) || before.court !== match.court) && courtOccupant({ ...proposed, matches: proposed.matches.filter(m => m.id !== match.id) }, match.court)) return Response.json({ error: `Court ${match.court} is already in use or reserved. Choose an available court.`, conflictMatchId: match.id, state: organizerState(current), revision: row.revision }, { status: 409 });
   }

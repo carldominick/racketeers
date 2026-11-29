@@ -211,6 +211,10 @@ The color-mode control cycles Light, Dark and Pure black (OLED/AMOLED). Pure bla
 
 ### Game Day queue recommendations, holds and no-shows
 
+In **Game Day Desk → Championship matchups**, choose any division and select entries for its existing opening championship games. Options show group and place from validated standings. After the division’s group stage is settled, save the edited matchups together. A qualifier can appear in one opening game. Assigned and started games are locked, and later rounds advance from their results as usual.
+
+Use **Manual progression game** in the same panel to choose a championship stage and create a game or update an unassigned game slot. Select qualified entries or verified earlier-stage winners. The Bronze Match also offers validated semifinal losers. Existing gold and bronze games are reused. Select **Choose court** after saving and use the normal assignment controls. A manual game's result can be selected for a later game once validated.
+
 Organizer → Run tournament → Game day desk recommends ready games for each free court. Recommendations follow bracket rotation, player overlap, rest and earlier-result validation; they refresh with shared state and are checked again on assignment. Selecting an assignment reserves the court and advances rotation. Recommendations alone make no changes.
 
 Open **Queue selection** to choose the divisions that can be queued and assigned. Choose all schedule dates, a specific Philippine date, or unscheduled games, then select **Apply queue selection**. The choice is shared across organizer devices. Clear the division checkboxes to pause new assignments. Current court assignments and holds are still available in the desk, and **View division** narrows the displayed list.

@@ -242,6 +242,6 @@ export function applyWorkflowAction(state: TournamentState, match: Match, body: 
     const replay: Match = { ...next, status: "ready", court: null, sets: [{ a: 0, b: 0, complete: false }], validated: false, umpireWorkflow: undefined, completedAt: undefined, nearCapNotified: false, umpireHistory: [...(match.umpireHistory ?? []), changed] };
     result.matches = result.matches.map(item => item.id === match.id ? replay : item);
   }
-  if (match.stage === "regular") requireUmpire(!publishedQualificationChanged(state, result), "A championship has already been assigned. Review qualification before changing its group results.");
+  if (match.stage === "regular" || match.validated || next.validated) requireUmpire(!publishedQualificationChanged(state, result), "A championship has already been assigned. Review its qualifying results before making this change.");
   return next.validated ? reseedChampionships(result) : result;
 }
