@@ -282,6 +282,11 @@ test('no-show forfeits release courts, retain actual points and count only after
  const validated=logic.validateTournamentMatch(state,match.id);const rows=logic.standingsFor(validated,'A');
  assert.equal(rows.find(r=>r.entryId==='A1').wins,1);assert.equal(rows.find(r=>r.entryId==='A0').losses,1);assert.equal(rows.find(r=>r.entryId==='A1').pointsFor,31);assert.equal(rows.find(r=>r.entryId==='A0').pointsFor,0);assert.equal(rows.find(r=>r.entryId==='A1').difference,31);assert.equal(rows.find(r=>r.entryId==='A0').pointsAgainst,31);
  assert.ok(desk.gameDayAction(validated,'clearForfeit',match.id).error);
+ const reopened=desk.gameDayAction(validated,'clearForfeit',match.id,{reason:'Both entries are here.'}).state;
+ assert.equal(reopened.matches[0].validated,false);
+ assert.equal(reopened.matches[0].status,'live');
+ assert.deepEqual(reopened.matches[0].sets,scores);
+ assert.equal(logic.standingsFor(reopened,'A').find(row=>row.entryId==='A1').played,0);
  state=logic.unvalidateTournamentMatch(validated,match.id);assert.equal(state.matches[0].status,'finished');
  state=desk.gameDayAction(state,'clearForfeit',match.id).state;assert.equal(state.matches[0].status,'live');assert.equal(state.matches[0].court,null);assert.deepEqual(state.matches[0].sets,scores);assert.equal(logic.matchWinner(state.matches[0]),null);
 });
@@ -341,6 +346,27 @@ test('automatic championship no-shows require confirmed prior results while manu
  assert.match(desk.gameDayAction(state,'forfeitGame','final',{forfeitingEntryId:'A0'}).error,/validated/);
  state.divisions[0].manualChampionshipMatchups=true;
  assert.ok(desk.gameDayAction(state,'forfeitGame','final',{forfeitingEntryId:'A0'}).state);
+});
+
+test('reopening a validated forfeit updates unassigned bracket slots and protects an assigned dependent game',()=>{
+ let state=fixture();
+ state.divisions[0].championshipFormat='semifinals_final';
+ state.matches=state.matches.map(match=>({...match,status:'finished',validated:true,sets:[{a:31,b:20,complete:true}]}));
+ const [first,second]=state.matches;
+ const semi={...first,id:'semi',stage:'semifinal',round:2,forfeit:{winnerId:first.entryAId,reason:'no_show'},sets:[{a:0,b:0,complete:false}]};
+ const otherSemi={...second,id:'other-semi',stage:'semifinal',round:2};
+ const final={...first,id:'final',stage:'gold',round:3,status:'ready',validated:false,sets:[{a:0,b:0,complete:false}]};
+ state=logic.reseedChampionships({...state,matches:[...state.matches,semi,otherSemi,final]});
+ assert.ok(state.matches.at(-1).entryAId);
+ const details={reason:'Correcting the absent entry.'};
+ const reopened=desk.gameDayAction(state,'clearForfeit','semi',details).state;
+ assert.equal(reopened.matches.at(-1).entryAId,null);
+ assert.ok(reopened.matches.at(-1).entryBId);
+
+ state.matches.at(-1).dispatchedAt=new Date().toISOString();
+ assert.match(desk.gameDayAction(state,'clearForfeit','semi',details).error,/depends on this result/);
+ state.matches[0].forfeit={winnerId:first.entryAId,reason:'no_show'};
+ assert.match(desk.gameDayAction(state,'clearForfeit',first.id,details).error,/championship has already been assigned/);
 });
 
 test('a provisional opening game gets qualified entrants while held and remains off court until resumed',()=>{

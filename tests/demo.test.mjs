@@ -250,7 +250,7 @@ test('demo runs staffed dispatch, player verification, correction, handoff, fina
   assert.deepEqual((await check(request(independent,'/api/umpires'))).roster.map(member=>member.name),independent.umpireSeats.map(seat=>seat.name));
  }finally{demo.close();independent.close();}
 });
-test('the assigned umpire can settle a one-sided or double no-show before play',async()=>{
+test('an umpire can settle a no-show before play and an organizer can reopen it',async()=>{
  for(const {side,target,format,scores} of [
   {side:'a',target:31,format:'single_31',scores:[[0,31]]},
   {side:'b',target:21,format:'best_of_3_21',scores:[[21,0],[21,0]]},
@@ -268,9 +268,10 @@ test('the assigned umpire can settle a one-sided or double no-show before play',
   try{
    const {state,revision}=await snapshot(demo);
    const match=state.matches.find(game=>game.stage==='regular');
+   const other=state.matches.find(game=>game.stage==='regular'&&game.divisionId!==match.divisionId);
    const scoring={mode:'first_to_target',target,cap:target};
    const divisions=state.divisions.map(division=>({...division,stageScoring:{regular:scoring}}));
-   await inspect(request(demo,'/api/state','PUT',{state:{...state,status:'live',divisions,matches:[{...match,format,scoring}]},expectedRevision:revision}));
+   await inspect(request(demo,'/api/state','PUT',{state:{...state,status:'live',divisions,matches:[{...match,format,scoring},other]},expectedRevision:revision}));
    const {pin}=await staff('/api/umpires',{action:'add',name:'No-show fixture umpire'});
    const {roster}=await inspect(request(demo,'/api/umpires'));
    await staff('/api/umpires',{action:'assignCourt',court:1,umpireId:roster.find(member=>member.name==='No-show fixture umpire').id});
@@ -311,6 +312,34 @@ test('the assigned umpire can settle a one-sided or double no-show before play',
    assert.equal((await snapshot(demo)).revision,saved.revision);
    assert.equal((await seat({...record,side:side==='a'?'b':'a'})).status,409);
    assert.equal((await courtEvents(demo)).filter(event=>event.kind==='court_released'&&event.matchId===match.id).length,1);
+
+   await staff('/api/state',{action:'dispatchGame',matchId:other.id,court:1});
+   await staff('/api/state',{action:'courtHelp',matchId:other.id,court:1,help:true});
+   const beforeReopen=await snapshot(demo);
+   const reopen={action:'clearForfeit',matchId:match.id,reason:'The absent players arrived.',expectedRevision:beforeReopen.revision};
+   assert.equal((await request(demo,'/api/state','POST',reopen,{})).status,401);
+   assert.equal((await request(demo,'/api/state','POST',{...reopen,expectedRevision:saved.revision})).status,409);
+   assert.equal((await request(demo,'/api/state','POST',{...reopen,reason:'   '})).status,409);
+   const reopened=await inspect(request(demo,'/api/state','POST',reopen));
+   const game=reopened.state.matches[0];
+   assert.equal(game.status,'ready');
+   assert.equal(game.validated,false);
+   assert.equal(game.forfeit,undefined);
+   assert.equal(game.umpireWorkflow,undefined);
+   assert.equal(game.court,null);
+   assert.equal(game.scheduledAt,result.scheduledAt);
+   assert.equal(game.completedAt,undefined);
+   assert.deepEqual(game.sets,result.sets);
+   assert.equal(game.umpireHistory.at(-1).noShow,side);
+   assert.equal(game.umpireHistory.at(-1).ruling.reason,reopen.reason);
+   assert.equal(standingsFor(reopened.state,match.divisionId).find(row=>row.entryId===match.entryAId).played,0);
+   assert.deepEqual(reopened.state.matches[1],beforeReopen.state.matches[1]);
+   assert.deepEqual(reopened.state.courtHelp,beforeReopen.state.courtHelp);
+   await staff('/api/state',{action:'releaseGameCourt',matchId:other.id});
+   await staff('/api/state',{action:'dispatchGame',matchId:match.id,court:1});
+   assert.equal((await inspect(seat())).match.umpireWorkflow.version,result.umpireWorkflow.version+1);
+   assert.equal((await seat({...record,version:result.umpireWorkflow.version})).status,409);
+   assert.equal((await seat(record)).status,409);
   }finally{demo.close();}
  }
 });

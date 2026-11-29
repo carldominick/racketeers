@@ -327,14 +327,15 @@ async function POST(request: Request) {
     const match = state.matches.find(item => item.id === body.matchId);
     const beforePlay = match?.umpireWorkflow && ["assigned", "seen"].includes(match.umpireWorkflow.phase);
     const activeForfeit = match?.umpireWorkflow?.phase === "playing" && body.action === "forfeitGame";
-    if (match?.umpireWorkflow && !activeForfeit && !(beforePlay && ["releaseGameCourt", "holdGame", "forfeitGame"].includes(body.action ?? ""))) return Response.json({ error: "Use the umpire workflow controls for this game." }, { status: 409 });
+    if (match?.umpireWorkflow && body.action !== "clearForfeit" && !activeForfeit && !(beforePlay && ["releaseGameCourt", "holdGame", "forfeitGame"].includes(body.action ?? ""))) return Response.json({ error: "Use the umpire workflow controls for this game." }, { status: 409 });
     const umpire = body.action === "dispatchGame" && state.managedUmpires ? state.umpireDirectory?.members.find(member => member.court === body.court && !member.inactive) : undefined;
     if (body.action === "dispatchGame" && state.managedUmpires) {
       if (state.status !== "live") return Response.json({ error: "Move the tournament to Live before assigning staffed games." }, { status: 409 });
       const issue = staffingIssue(state, body.court ?? 0, await courtPresence(await database(), state));
       if (issue || !umpire) return Response.json({ error: issue || "Assign an umpire to this court." }, { status: 409 });
     }
-    const result = gameDayAction(state, body.action as GameDayAction, body.matchId ?? "", { court: body.court, reason: clean(body.reason, 160), forfeitingEntryId: body.forfeitingEntryId });
+    const actor = body.action === "clearForfeit" && match?.umpireWorkflow && state.organizerAccountsEnabled ? await accountActor(request, await database()) : null;
+    const result = gameDayAction(state, body.action as GameDayAction, body.matchId ?? "", { court: body.court, reason: clean(body.reason, 160), forfeitingEntryId: body.forfeitingEntryId, actor: actor?.username });
     if (!result.state) return Response.json({ error: result.error, state: organizerState(state), revision: row.revision }, { status: 409 });
     if (umpire || beforePlay || activeForfeit) {
       result.state.matches = result.state.matches.map(item => item.id !== body.matchId ? item : {
