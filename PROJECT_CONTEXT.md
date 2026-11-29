@@ -220,6 +220,8 @@ Standings include validated regular matches only. Played/wins/losses and summed 
 
 ## Game Day Desk, courts and schedule
 
+During Live, the single round robin conversion derives each pool from its existing group matches. It requires a current recovery backup and appends missing pairings without rewriting any existing match records. New group games inherit the division's scoring rules and start unscheduled. Divisions with repeat pairings, incomplete pool assignments, or a locked dependent championship block the conversion.
+
 On desktop, Assign next game and Review result scroll together in one sidebar. The assignment card links to the result review and shows how many results are pending.
 
 The desk now recommends a distinct eligible game for each free court by simulating dispatch against the queue, including player overlap between recommendations. Recommendations are read-only; organizer confirmation reserves the court and advances rotation. Unstarted games can be held with an organizer-only note, releasing their reserved court, and returned to the queue for a fresh eligibility check and refresh of automatic entrants confirmed while the game was held. Holds are separate from scoring status and are omitted from projector upcoming slides.

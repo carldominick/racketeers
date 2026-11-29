@@ -30,6 +30,58 @@ const runtimeOptions = {
 };
 const runtime = new Miniflare(runtimeOptions);
 test.after(()=>runtime.dispose());
+
+test('live round robin requires a current private backup and appends only missing games', async () => {
+  const disposable = new Miniflare(runtimeOptions);
+  const url = 'https://racketeers.example/api/state';
+  const auth = { 'x-organizer-pin': '12345678' };
+  const get = async (path = '') => (await disposable.dispatchFetch(url + path, { headers: auth })).json();
+  const post = (body, headers = auth) => disposable.dispatchFetch(url, { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  try {
+    await get();
+    const db = await disposable.getD1Database('DB');
+    const row = await db.prepare('SELECT payload FROM tournament_state WHERE id = ?').bind('racketeers').first();
+    const raw = JSON.parse(row.payload);
+    const entries = ['a','b','c','d'].map(id => ({ id, name: id, players: [id] }));
+    const division = { ...raw.divisions[0], entries, bracketFormat: 'single_elimination', subBracketCount: 1, groupMatchFormat: 'single_31', registrationManaged: false };
+    const base = { divisionId: division.id, stage:'regular', round:1, label:'Existing', subBracket:0, format:'single_31', court:null, scheduledAt:null };
+    const games = [
+      { ...base, id:'finished', entryAId:'a', entryBId:'b', sets:[{a:31,b:20,complete:true}], status:'finished', validated:true, court:1, pin:'', historicalMarker:'kept' },
+      { ...base, id:'playing', entryAId:'c', entryBId:'d', sets:[{a:7,b:3,complete:false}], status:'live', validated:false, court:2, courtInUse:true, pin:'' },
+      { ...base, id:'final', stage:'gold', entryAId:null, entryBId:null, sets:[{a:0,b:0,complete:false}], status:'ready', validated:false, pin:'' },
+    ];
+    const state = { ...raw, status:'live', divisions:[division], matches:games, managedUmpires:true };
+    const seed = snapshot => db.prepare('UPDATE tournament_state SET payload = ? WHERE id = ?').bind(JSON.stringify(snapshot), 'racketeers').run();
+    await seed(state);
+    const backup = await get('?backup=1');
+    const action = { action:'convertLiveRoundRobin', additions:4, confirmation:'ADD MISSING GAMES', expectedRevision:backup.revision, backupDigest:backup.digest };
+    assert.equal((await post(action, {})).status, 401);
+    assert.equal((await post({ ...action, expectedRevision:0 })).status, 409);
+    assert.equal((await post({ ...action, backupDigest:'invalid' })).status, 400);
+    assert.equal((await post({ ...action, additions:3 })).status, 400);
+
+    await seed({ ...state, matches:[...games.slice(0,2), { ...games[2], dispatchedAt:'2026-11-29T02:00:00Z' }] });
+    assert.match((await (await post(action)).json()).error, /championship game/);
+    await seed({ ...state, matches:[...games, { ...games[0], id:'duplicate', entryAId:'b', entryBId:'a' }] });
+    assert.match((await (await post(action)).json()).error, /repeat pairings/);
+    await seed(state);
+
+    const response = await post(action);
+    assert.equal(response.status, 200, await response.clone().text());
+    const saved = await get('?backup=1');
+    const updated = JSON.parse(saved.payload);
+    assert.equal(saved.revision, backup.revision + 1);
+    assert.deepEqual(updated.matches.slice(0, 3), games);
+    assert.deepEqual(updated.divisions, [{ ...division, bracketFormat:'round_robin' }]);
+    assert.deepEqual(updated.matches.slice(3).map(game => [game.entryAId, game.entryBId]), [['a','c'],['a','d'],['b','c'],['b','d']]);
+    assert.ok(updated.matches.slice(3).every(game => game.status === 'ready' && !game.validated && game.court === null && game.scheduledAt === null && game.pin === ''));
+    assert.equal((await post(action)).status, 409);
+    assert.equal((await get()).revision, saved.revision);
+  } finally {
+    await disposable.dispose();
+  }
+});
+
 test('built Worker validates each receipt and updates the shared balance and roster at one revision', async () => {
   const disposable = new Miniflare(runtimeOptions);
   const base = 'https://racketeers.example';

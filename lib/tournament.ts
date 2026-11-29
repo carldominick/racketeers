@@ -285,6 +285,73 @@ function blankMatch(divisionId: string, stage: MatchStage, round: number, label:
   return { id: id("match"), divisionId, stage, round, label, entryAId: a, entryBId: b, sets: [{ a: 0, b: 0, complete: false }], status: "ready", court: null, scheduledAt: null, validated: false, pin: pin(), format, subBracket };
 }
 
+export type RoundRobinAddition = { divisionId: string; pool: number; entryAId: string; entryBId: string };
+export const ROUND_ROBIN_CONFIRMATION = "ADD MISSING GAMES";
+
+export function liveRoundRobinPlan(state: Pick<TournamentState, "divisions" | "matches">): { divisionIds: Set<string>; additions: RoundRobinAddition[] } | { error: string } {
+  const divisionIds = new Set<string>();
+  const additions: RoundRobinAddition[] = [];
+  for (const division of state.divisions) {
+    const { id: divisionId, entries, subBracketCount } = division;
+    const existing = state.matches.filter(game => game.divisionId === divisionId && game.stage === "regular");
+    const entryIds = new Set(entries.map(entry => entry.id));
+    const assigned = new Map<string, number>();
+    const pairs = new Set<string>();
+    const pairKey = (a: string, b: string) => JSON.stringify(a < b ? [a, b] : [b, a]);
+    for (const match of existing) {
+      const { entryAId: a, entryBId: b } = match;
+      const pool = match.subBracket ?? 0;
+      if (!a || !b || a === b || !entryIds.has(a) || !entryIds.has(b) || pool < 0 || pool >= subBracketCount ||
+        (assigned.has(a) && assigned.get(a) !== pool) || (assigned.has(b) && assigned.get(b) !== pool)) {
+        return { error: `${division.name} has unresolved or inconsistent group matchups. Review its draw before converting.` };
+      }
+      const key = pairKey(a, b);
+      if (pairs.has(key)) return { error: `${division.name} has repeat pairings. Review those games before converting.` };
+      pairs.add(key);
+      assigned.set(a, pool);
+      assigned.set(b, pool);
+    }
+    if (assigned.size !== entryIds.size || !assigned.size) return { error: `${division.name} has entries without an existing group assignment.` };
+    const initialCount = additions.length;
+    for (let pool = 0; pool < subBracketCount; pool++) {
+      const members = entries.filter(entry => assigned.get(entry.id) === pool);
+      members.forEach((a, index) => {
+        for (const b of members.slice(index + 1)) {
+          if (!pairs.has(pairKey(a.id, b.id))) additions.push({ divisionId, pool, entryAId: a.id, entryBId: b.id });
+        }
+      });
+    }
+    if (division.bracketFormat === "round_robin" && initialCount === additions.length) continue;
+    if (state.matches.some(game => game.divisionId === divisionId && game.stage !== "regular" && matchupIsLocked(game))) {
+      return { error: `${division.name} already has an assigned or started championship game.` };
+    }
+    divisionIds.add(divisionId);
+  }
+  return { divisionIds, additions };
+}
+
+export function createLiveRoundRobinGames(state: TournamentState, additions: RoundRobinAddition[]) {
+  let matches = [...state.matches];
+  const usedIds = new Set(matches.map(match => match.id));
+  for (const { divisionId, pool, entryAId, entryBId } of additions) {
+    const division = state.divisions.find(item => item.id === divisionId)!;
+    const match = blankMatch(divisionId, "regular", 1, `${subBracketName(pool)} · Group Game`, entryAId, entryBId, division.groupMatchFormat, pool);
+    match.scoring = scoringRule(match.format, division.stageScoring?.regular);
+    if (usedIds.has(match.id)) return null;
+    usedIds.add(match.id);
+    if (state.managedUmpires) match.pin = "";
+    else if (matches.some(item => item.pin === match.pin)) {
+      matches = [...matches, match];
+      const updated = regenerateMatchPin({ ...state, matches }, match.id);
+      if (updated.matches === matches) return null;
+      matches = updated.matches;
+      continue;
+    }
+    matches.push(match);
+  }
+  return matches.slice(state.matches.length);
+}
+
 export function subBracketName(index: number) {
   return `Bracket ${String.fromCharCode(65 + index)}`;
 }

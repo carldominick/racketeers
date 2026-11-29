@@ -5,6 +5,7 @@ import { accountActor, organizerRequestMatches } from "./organizer-accounts";
 import { organizerPinMatches } from "./organizer-auth";
 import { regenerationIssue, isTournamentPhase, phaseChangeIssue, resetTournamentGames, RESET_GAMES_CONFIRMATION } from "./organizer-safety";
 import { freezeAssignedScoring, gameDaySettings, gameHasStarted, MATCH_STAGES, matchupIsLocked, publishedQualificationChanged, regenerateMatches, registrationDeadlineTime, reseedChampionships, type TieBreakRule } from "./tournament";
+import { createLiveRoundRobinGames, liveRoundRobinPlan, ROUND_ROBIN_CONFIRMATION } from "./tournament";
 import { courtPresence, handleUmpire } from "./umpire-service";
 import { staffingIssue, type WorkflowInput } from "./umpire-workflow";
 import { provisionalWorkflow } from "./umpire-types";
@@ -146,9 +147,9 @@ async function registrationForPin(state: TournamentState, value: string, registr
   return state.registrations.find((registration) => registration.registrationPinHash === pinHash && (!registrationId || registration.id === registrationId));
 }
 
-async function saveStateAtRevision(state: TournamentState, revision: number) {
+async function saveStateAtRevision(state: TournamentState, revision: number, preserveGames = false) {
   const nextRevision = revision + 1;
-  const next = { ...freezeAssignedScoring(state), updatedAt: new Date().toISOString() };
+  const next = { ...(preserveGames ? state : freezeAssignedScoring(state)), updatedAt: new Date().toISOString() };
   const db = await database();
   const result = await db.prepare("UPDATE tournament_state SET revision = ?, payload = ?, updated_at = ? WHERE id = ? AND revision = ?").bind(nextRevision, JSON.stringify(next), next.updatedAt, ROW_ID, revision).run();
   return result.meta.changes === 1 ? { state: next, revision: nextRevision } : null;
@@ -214,7 +215,8 @@ async function GET(request: Request) {
 
 async function POST(request: Request) {
   const row = await ensureRow();
-  const state = hydrateTournament(JSON.parse(row.payload) as TournamentState);
+  const rawState = JSON.parse(row.payload) as TournamentState;
+  const state = hydrateTournament(rawState);
   const body = (await request.json()) as { action?: string; phase?: unknown; reopenRegistration?: boolean; backupDigest?: string; resetId?: string; reason?: string; forfeitingEntryId?: string; projector?: unknown; court?: number; help?: boolean; divisionId?: string; expectedRevision?: number; confirmation?: string; pin?: string; newPin?: string; matchId?: string; registrationId?: string; registration?: RegistrationForm; stage?: unknown; scoring?: unknown; expectedScoring?: unknown };
   if (body.action === "confirmReceiptTransfer" || body.action === "undoReceiptTransfer") {
     if (!(await requestAuthorized(request, state))) return Response.json({ error: "Organizer write access is required." }, { status: 401 });
@@ -289,6 +291,28 @@ async function POST(request: Request) {
       // Retry against the latest games while rechecking the expected stage rule.
     }
     return Response.json({ error: "Games are updating quickly. Try saving the rule again." }, { status: 409 });
+  }
+  if (body.action === "convertLiveRoundRobin") {
+    if (!(await requestAuthorized(request, state))) return Response.json({ error: "Organizer access required." }, { status: 401 });
+    if (state.status !== "live") return Response.json({ error: "This conversion is available during Live." }, { status: 423 });
+    if (body.expectedRevision !== row.revision) return Response.json({ error: "The tournament changed. Download a fresh backup and try again." }, { status: 409 });
+    const plan = liveRoundRobinPlan(state);
+    if ("error" in plan) return Response.json({ error: plan.error }, { status: 409 });
+    if (!plan.divisionIds.size) return Response.json({ state: organizerState(state), revision: row.revision });
+    const { additions } = body as typeof body & { additions?: number };
+    if (additions !== plan.additions.length || body.confirmation !== ROUND_ROBIN_CONFIRMATION ||
+      body.backupDigest !== await sha(backupPayload(rawState, row.payload))) {
+      return Response.json({ error: "Review the current draw, download its backup and confirm the conversion." }, { status: 400 });
+    }
+    const newGames = createLiveRoundRobinGames(state, plan.additions);
+    if (!newGames) return Response.json({ error: "Could not allocate distinct game IDs or PINs. Try again." }, { status: 409 });
+    const saved = await saveStateAtRevision({
+      ...rawState,
+      divisions: rawState.divisions.map(division => plan.divisionIds.has(division.id) ? { ...division, bracketFormat: "round_robin" } : division),
+      matches: [...rawState.matches, ...newGames],
+    }, row.revision, true);
+    return saved ? Response.json({ state: organizerState(hydrateTournament(saved.state)), revision: saved.revision }) :
+      Response.json({ error: "The tournament changed. Download a fresh backup and try again." }, { status: 409 });
   }
   if (body.action === "resetGames") {
     if (!(await requestAuthorized(request, state))) return Response.json({ error: "Organizer access required." }, { status: 401 });
