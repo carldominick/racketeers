@@ -80,6 +80,8 @@ Organizer saves pause on a revision conflict, preserve the unsaved draft and sho
 
 Bracket regeneration previews its impact and requires a current recovery download and typed confirmation. To rebuild after games were assigned or played, use **Reset all games** in Setup, switch to Registration or Setup, then download a fresh backup in **Review bracket regeneration**. The backup retains the umpire history for games the new draw replaces. Game Day includes a desk checklist for outstanding validation, holds, no-show results, reservations and connection state.
 
+During Live, **Prepare → Setup → Single round robin** can add missing pairings within existing groups. It downloads a revision-matched recovery backup and appends the new games unscheduled. Existing game records and numbers stay in place. Duplicate pairings, unresolved pools, and already-assigned championship games block the conversion.
+
 Game Day tolerates isolated refresh failures and spaces out retries if they continue. Account managers can add a new organizer admin in **Prepare → User management → Accounts** and share the generated initial password privately.
 
 Setup also offers a private tournament-state recovery download. Full recovery requires separate database tables and R2 objects: see [Backup and recovery](docs/backup-recovery.md). No automatic production restore is provided.

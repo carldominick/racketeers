@@ -9,6 +9,7 @@ const stateActions: Record<string, string> = {
   regenerateBrackets: 'Regenerate brackets and matchups',
   changeTournamentPhase: 'Change the tournament phase',
   updateLiveStageScoring: 'Update a tie-break rule for upcoming games',
+  convertLiveRoundRobin: 'Add missing group games for single round robin',
   resetGames: 'Reset all games and release their courts',
   registerPlayer: 'Add a registration',
   confirmReceiptTransfer: 'Validate a payment screenshot and record the received transfer',
