@@ -15,6 +15,97 @@ function fixture(){
  const matches=divisions.flatMap(d=>Array.from({length:4},(_,i)=>({id:`${d.id}-m${i}`,divisionId:d.id,stage:'regular',round:1,label:`Game ${i+1}`,entryAId:`${d.id}${i*2}`,entryBId:`${d.id}${i*2+1}`,sets:[{a:0,b:0,complete:false}],status:'ready',court:null,validated:false,pin:`${d.id.charCodeAt(0)}${10+i}`,format:'single_31',scoring:{mode:'first_to_target',target:31,cap:31},subBracket:0,scheduledAt:null})));
  return {...logic.initialTournament(),status:'live',divisions,matches,gameDay:{evenRotation:true,restMinutes:15,nearCapEnabled:true,nearCapPoints:5}};
 }
+test('the desk can move group qualifiers between opening games while preserving later advancement',()=>{
+ for(const format of ['direct_medals','semifinals_final','ladderized']){
+  let state=fixture();
+  const division={...state.divisions[0],championshipFormat:format,subBracketCount:4};
+  state.divisions[0]=division;
+  state.matches=state.matches.map((game,index)=>game.divisionId==='A'?{
+   ...game,subBracket:index,validated:true,status:'finished',sets:[{a:31,b:12,complete:true}],
+  }:game);
+  const blank={...state.matches[0],subBracket:undefined,entryAId:null,entryBId:null,sets:[{a:0,b:0,complete:false}],status:'ready',validated:false};
+  const opening=format==='direct_medals' ? [{...blank,id:'gold',stage:'gold'},{...blank,id:'bronze',stage:'bronze'}] :
+   [{...blank,id:'semi-one',stage:'semifinal'},{...blank,id:'semi-two',stage:'semifinal'}];
+  state.matches.push(...opening);
+  if(format!=='direct_medals') state.matches.push({...blank,id:'gold',stage:'gold',round:2},{...blank,id:'bronze',stage:'bronze',round:2});
+  state=logic.reseedChampionships(state);
+  assert.deepEqual(logic.groupQualifierChoices(state,division).map(row=>[row.entryId,row.pool,row.place]),[['A0',0,1],['A2',1,1],['A4',2,1],['A6',3,1]]);
+  const pairings=[
+   {matchId:opening[0].id,entryAId:'A6',entryBId:'A2'},
+   {matchId:opening[1].id,entryAId:'A4',entryBId:'A0'},
+  ];
+  const duplicate=[pairings[0],{...pairings[1],entryBId:'A6'}];
+  assert.match(logic.setGroupQualifierPairings(state,division,duplicate).error,/only one opening game/);
+  assert.match(logic.setGroupQualifierPairings(state,division,[{...pairings[0],entryAId:'A1'}]).error,/current group qualifiers/);
+  const draft={...state,matches:state.matches.map(game=>game.id==='A-m0'?{...game,validated:false}:game)};
+  assert.match(logic.setGroupQualifierPairings(draft,division,pairings).error,/Validate all group/);
+  const saved=logic.setGroupQualifierPairings(state,division,pairings).state;
+  assert.deepEqual(saved.matches.filter(game=>game.stage==='regular'),state.matches.filter(game=>game.stage==='regular'));
+  let reseeded=logic.reseedChampionships(saved);
+  const first=reseeded.matches.find(game=>game.id===pairings[0].matchId);
+  assert.equal(first.entryAId,'A6');
+  assert.equal(first.manualGroupQualifiers,true);
+  assert.equal(desk.matchupReadiness(reseeded,first).ready,true);
+  const reserved={...reseeded,matches:reseeded.matches.map(game=>game.id===first.id?{...game,dispatchedAt:new Date().toISOString()}:game)};
+  assert.match(logic.setGroupQualifierPairings(reserved,division,pairings).error,/unassigned opening game/);
+  const changedWinner={...reserved,matches:reserved.matches.map(game=>game.id==='A-m3'?{...game,sets:[{a:12,b:31,complete:true}]}:game)};
+  assert.equal(logic.publishedQualificationChanged(reserved,changedWinner),true);
+  if(format==='direct_medals') continue;
+  const ids=new Set(opening.map(game=>game.id));
+  reseeded=logic.reseedChampionships({...reseeded,matches:reseeded.matches.map(game=>
+   ids.has(game.id)?{...game,sets:[{a:31,b:12,complete:true}],validated:true,status:'finished'}:game)});
+  assert.equal(reseeded.matches.find(game=>game.id==='gold').entryAId,'A6');
+  assert.equal(reseeded.matches.find(game=>game.id==='gold').entryBId,'A4');
+  assert.equal(reseeded.matches.find(game=>game.id==='bronze').entryAId,'A2');
+  assert.equal(reseeded.matches.find(game=>game.id==='bronze').entryBId,'A0');
+ }
+});
+
+test('manual progression games use validated sources, preserve the draw, and feed official medal games',()=>{
+ let state=fixture();
+ const division={...state.divisions[0],subBracketCount:4};
+ state.divisions[0]=division;
+ state.matches=state.matches.map((game,index)=>game.divisionId==='A'?{
+  ...game,subBracket:index,validated:true,status:'finished',sets:[{a:31,b:12,complete:true}],
+ }:game);
+ const blank={...state.matches[0],subBracket:undefined,sets:[{a:0,b:0,complete:false}],status:'ready',validated:false};
+ state.matches.push({...blank,id:'gold',stage:'gold',entryAId:'A0',entryBId:'A2'},{...blank,id:'bronze',stage:'bronze',entryAId:'A4',entryBId:'A6'});
+ const original=state.matches.slice();
+ const first={ stage:'semifinal', newId:'semi1', sideA:'group:A0', sideB:'group:A2' };
+ const second={ stage:'semifinal', newId:'semi2', sideA:'group:A4', sideB:'group:A6' };
+ const semifinal=logic.createProgressionGame(state,division,first).match;
+ const otherSemi=logic.createProgressionGame(state,division,second).match;
+ state={...state,matches:[...state.matches,semifinal,otherSemi]};
+ assert.deepEqual(state.matches.slice(0,original.length),original);
+ assert.equal(semifinal.stage,'semifinal');
+ assert.equal(semifinal.manualProgression.added,true);
+ assert.equal(desk.matchupReadiness(state,semifinal).ready,true);
+ assert.match(logic.createProgressionGame(state,division,{...first,newId:'copy'}).error,/already exists/);
+ assert.match(logic.createProgressionGame(state,division,{...first,sideB:'group:A1',newId:'invalid'}).error,/current qualifiers/);
+ const gold={stage:'gold',slotId:'gold',newId:'unused',sideA:'winner:semi1:A0',sideB:'winner:semi2:A4'};
+ assert.match(logic.createProgressionGame(state,division,gold).error,/verified earlier results/);
+ state=logic.reseedChampionships({...state,matches:state.matches.map(game=>game.stage==='semifinal' ? {
+  ...game,sets:[{a:21,b:11,complete:true},{a:21,b:12,complete:true}],status:'finished',validated:true,
+ } : game)});
+ assert.deepEqual(state.matches.slice(0,original.length),original);
+ const final=logic.createProgressionGame(state,division,gold).match;
+ assert.equal(final.id,'gold');
+ assert.equal(final.manualProgression.sourceA.matchId,'semi1');
+ assert.match(logic.createProgressionGame(state,division,{...gold,slotId:undefined}).error,/one official game/);
+ state={...state,matches:state.matches.map(game=>game.id==='gold'?final:game)};
+ assert.equal(desk.matchupReadiness(state,final).ready,false);
+ const bronze=logic.createProgressionGame(state,division,{stage:'bronze',slotId:'bronze',newId:'unused',sideA:'loser:semi1:A2',sideB:'loser:semi2:A6'}).match;
+ state=logic.reseedChampionships({...state,matches:state.matches.map(game=>game.id==='bronze'?bronze:game)});
+ assert.equal(desk.matchupReadiness(state,final).ready,true);
+ assert.equal(desk.matchupReadiness(state,bronze).ready,true);
+ const dispatched=desk.dispatchGame(state,final.id,1).state;
+ assert.ok(dispatched);
+ assert.equal(logic.dependentGameIsLocked(dispatched,semifinal),true);
+ const changed={...dispatched,matches:dispatched.matches.map(game=>game.id==='semi1'?{...game,validated:false}:game)};
+ assert.equal(logic.publishedQualificationChanged(dispatched,changed),true);
+ assert.match(logic.createProgressionGame(dispatched,division,gold).error,/locked/);
+});
+
 test('queue selection combines divisions and Philippine schedule dates before rotating or recommending games',()=>{
  const state={...fixture(),courts:2};
  const byId=id=>state.matches.find(match=>match.id===id);

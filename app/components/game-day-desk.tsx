@@ -11,9 +11,10 @@ import { Info } from "@phosphor-icons/react/dist/csr/Info";
 import { MapPin } from "@phosphor-icons/react/dist/csr/MapPin";
 import { CalendarBlank } from "@phosphor-icons/react/dist/csr/CalendarBlank";
 import { ListChecks } from "@phosphor-icons/react/dist/csr/ListChecks";
-import { gameDaySettings, displayName, isAwaitingUmpireCompletion, matchWinner, matchScoreText, matchResultSets, type CourtHelpRequest, type GameDaySettings, type Match, type TournamentState } from "../../lib/tournament";
+import { gameDaySettings, displayName, isAwaitingUmpireCompletion, matchWinner, matchScoreText, matchResultSets, type CourtHelpRequest, type GameDaySettings, type GroupQualifierPairing, type Match, type ProgressionGameInput, type TournamentState } from "../../lib/tournament";
 import { bracketHomeCourt, bracketLabel, courtOccupant, courtRecommendations, gameEligibility, gameNumber, gameQueue, isDispatched, isFinished, matchupText, scheduledGameDate } from "../../lib/game-day";
 import { GameQueueSelection } from "./game-queue-selection";
+import { GameDayQualifiers } from "./game-day-qualifiers";
 import { NextGameNotice } from "./next-game-notice";
 import { GameDayActionDialog, type DeskAction, type DeskActionHandler } from "./game-day-action-dialog";
 import type { UmpireSummary } from "../../lib/umpire-types";
@@ -32,6 +33,8 @@ type Props = {
   connectionLabel?: string;
   onAssign: (id: string, court: number) => Promise<void>; onRelease: (id: string) => Promise<void>;
   onAction: DeskActionHandler;
+  onSaveQualifierPairings: (divisionId: string, pairings: GroupQualifierPairing[]) => Promise<void>;
+  onSaveProgressionGame: (divisionId: string, input: ProgressionGameInput) => Promise<void>;
   onSettings: (patch: Partial<GameDaySettings>) => void; onSettingsPage: () => void;
   onPin: (id: string) => void; onReset: (id: string) => void; onPrint: (id: string) => void; onPrintAll: (perSheet: MatchCardsPerSheet) => void;
   onValidate: (id: string) => void; onUnvalidate: (id: string) => void; onUpdate: (match: Match) => void;
@@ -131,6 +134,8 @@ export function GameDayDesk(props: Props) {
     <header className="desk-event"><div><strong>{state.tournamentName}</strong><span>{state.venue && <><MapPin size={18} aria-hidden="true" />{state.venue}</>}<CalendarBlank size={18} aria-hidden="true" />{new Date(`${state.startDate}T12:00:00+08:00`).toLocaleDateString("en-PH", { timeZone: "Asia/Manila", weekday: "short", day: "numeric", month: "short", year: "numeric" })}</span></div><div className="desk-event-actions"><BulkMatchCardPrint count={state.matches.length} onPrint={props.onPrintAll} buttonClass="secondary desk-print-button desk-bulk-print" /><label>View division<select value={divisionFilter} onChange={e => setDivisionFilter(e.target.value)}><option value="all">All divisions</option>{state.divisions.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}</select></label><span className="desk-phase">{state.status}</span></div></header>
     <div className="desk-heading"><h2>Game day desk</h2><p>{available.length} courts available · {state.courts - available.length} in use / reserved</p>{props.onOpenCourtView && <button className="secondary" onClick={props.onOpenCourtView}>Open court view</button>}</div>
     <GameQueueSelection divisions={state.divisions} matches={state.matches} saved={settings.queue} busy={busy} onSave={queue => props.onSettings({ queue })} />
+    {state.status === "live" && <GameDayQualifiers state={state} busy={busy} onSave={props.onSaveQualifierPairings}
+      onSaveGame={props.onSaveProgressionGame} ready={queue.ready} onChooseCourt={match => select(match)} />}
     <section className="desk-readiness card" aria-label="Game Day checks"><h3>Desk checks</h3><p role="status">Connection: {props.connectionLabel || "Check the header"}. {busy || props.connectionLabel !== "Synced" ? "Check that the connection is synced and changes are saved before assigning courts." : "Ready to manage courts."}</p><div className="readiness-grid">{([ ["validations", "Results to validate"], ["held", "Games on hold"], ["noShows", "No-show results to review"], ["reserved", "Courts awaiting players"] ] as const).map(([key, label]) => readiness[key].length > 0 ? <details key={key}><summary>{readiness[key].length} · {label}</summary>{readiness[key].length ? readiness[key].map(match => <div key={match.id}><strong>Game {gameNumber(state, match)}{match.court ? ` · Court ${match.court}` : ""}</strong><p>{matchupText(state, match)}</p><button type="button" onClick={() => { if (key === "validations" || key === "noShows") { setReviewId(match.id); focusSection(document.getElementById("desk-result-review")); } else { setSearch(String(gameNumber(state, match))); setDivisionFilter("all"); focusSection(document.getElementById("desk-game-queue")); } }}>Review in {key === "validations" || key === "noShows" ? "results" : "queue"}</button></div>) : <p>Nothing waiting here.</p>}</details> : <span className="desk-check-clear" key={key}>{label}: 0</span>)}</div><small>No-show results are included in results to validate. Opening these checks does not change the rotation or court assignments.</small></section>
     <NextGameNotice state={state} />
     <section className="desk-courts" aria-label="Court availability">{Array.from({ length: state.courts }, (_, i) => {

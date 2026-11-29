@@ -35,7 +35,7 @@ export function resetTournamentGames(state: TournamentState, now = new Date().to
     return {
       ...match, pin, sets: [{ a: 0, b: 0, complete: false }], status: "ready", validated: false,
       scoring: scoringRule(match.format, divisions.get(match.divisionId)?.stageScoring?.[match.stage] ?? match.scoring),
-      scoringFrozen: undefined,
+      scoringFrozen: undefined, manualGroupQualifiers: undefined,
       court: null, courtInUse: false, dispatchedAt: undefined, completedAt: undefined,
       awaitingUmpireCompletion: undefined, provisionalResult: undefined, voidedResult: undefined,
       nearCapNotified: undefined, hold: undefined, forfeit: undefined, umpireWorkflow: undefined,
