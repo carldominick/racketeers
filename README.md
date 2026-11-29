@@ -6,7 +6,7 @@ The homepage describes the connection while waiting for its first tournament res
 
 Organizer editing starts after the private tournament snapshot loads. Retry sign-in if the desk reports that the organizer data could not be loaded. An ordinary save preserves the roster unless the organizer explicitly removes entries. Accepted transfers protect their billing scope when a registration is moved, unpaired or removed.
 
-In Results, an automatic matchup can be provisional while earlier games await validation. True ladder byes advance without a score. The desk checks actual feeder results before dispatch. Assigning or starting a game locks its competitors and scoring rules. Changing stage scoring in Setup updates upcoming unassigned games.
+In Results, an automatic matchup can be provisional while earlier games await validation. True ladder byes advance without a score. The desk checks actual feeder results before dispatch. Assigning or starting a game locks its competitors and scoring rules. During Live, open **Prepare → Setup → Tie-break rules for upcoming games**, choose a division and stage, and save the rule for games awaiting assignment.
 
 Organizer → Prepare → Registrations → Registration tools can download CSV or Excel during setup or play. Each billing scope reports its charge, confirmed allocations, remaining balance and overpayment on one row. The report lists accepted transfers with the chosen photo slots and allocation amounts, plus private evidence links when connected. The older reviewed amount is group-level information that may repeat across linked rows. Reports label stale or unavailable evidence and include historical allocations that need reconciliation.
 
